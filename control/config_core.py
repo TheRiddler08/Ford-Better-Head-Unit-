@@ -1,5 +1,7 @@
 """Restricted, versioned head-unit configuration shared by the car and home server."""
+from contextlib import contextmanager
 import copy
+import fcntl
 import json
 from pathlib import Path
 
@@ -99,6 +101,17 @@ def diff(previous, next_config):
                 changes[path] = val
     walk("", previous, next_config)
     return changes
+
+@contextmanager
+def revision_lock(path):
+    """Serialize local revision checks and replacements across IP and radio."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # The data inode changes on every atomic replace. Lock a stable sibling.
+    with path.with_name(path.name + ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
 
 def read_config(path):
     path=Path(path)

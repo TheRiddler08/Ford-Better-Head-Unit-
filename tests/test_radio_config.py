@@ -97,5 +97,33 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(last["payload"]["applied"],True)
             self.assertEqual(load_agent_state(state)["last_sequence"],1)
 
-if __name__=="__main__":
+class RevisionRaceTests(unittest.TestCase):
+    def test_delayed_radio_delta_cannot_replace_newer_ip_preferences(self):
+        from control.car_agent import apply_message
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp, ThreadPoolExecutor(1) as pool:
+            path = Path(temp) / 'settings.json'
+            entered = Event()
+            message = {'kind': 'configuration', 'sequence': 5,
+                       'payload': {'revision': 1, 'changes': {'theme': 'day'}}}
+            latest = config.apply_changes(config.DEFAULT, 2, {
+                'home.map.visible': False, 'home.clock.order': 30, 'nav.vehicle': False})
+            def wait_for_writer(path):
+                entered.set()
+                return config.revision_lock(path)
+
+            with patch('control.car_agent.revision_lock', wait_for_writer):
+                with config.revision_lock(path):
+                    pending = pool.submit(apply_message, message, path)
+                    self.assertTrue(entered.wait(3))
+                    config.write_config(path, latest)
+                with self.assertRaisesRegex(ValueError, 'dependency'):
+                    pending.result(timeout=3)
+            self.assertEqual(config.read_config(path), latest)
+
+
+if __name__ == "__main__":
     unittest.main()

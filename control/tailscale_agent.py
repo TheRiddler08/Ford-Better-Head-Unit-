@@ -8,7 +8,7 @@ from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHand
 from urllib.error import URLError
 from urllib.parse import urlsplit
 
-from control.config_core import read_config, validate, write_config
+from control.config_core import read_config, revision_lock, validate, write_config
 from control.layouts import read_delivery, validate_delivery, write_delivery
 
 
@@ -41,29 +41,31 @@ def sync_once(base_url, token, config_path, layout_path=None):
             return json.loads(raw)
 
     desired = validate(call("/api/device/config")["config"])
-    current = read_config(config_path)
-    if desired["revision"] < current["revision"]:
-        raise ValueError("Home revision is behind car; reconcile before syncing")
-    if desired["revision"] == current["revision"] and desired != current:
-        raise ValueError("Conflicting configurations at the same revision")
-    if desired != current:
-        write_config(config_path, desired)
-    # Read back before ACK. Lost responses/restarts safely repeat the same ACK.
-    if read_config(config_path) != desired:
-        raise ValueError("Configuration changed before acknowledgment")
+    with revision_lock(config_path):
+        current = read_config(config_path)
+        if desired["revision"] < current["revision"]:
+            raise ValueError("Home revision is behind car; reconcile before syncing")
+        if desired["revision"] == current["revision"] and desired != current:
+            raise ValueError("Conflicting configurations at the same revision")
+        if desired != current:
+            write_config(config_path, desired)
+        # Read back before ACK. Lost responses/restarts safely repeat the same ACK.
+        if read_config(config_path) != desired:
+            raise ValueError("Configuration changed before acknowledgment")
     if call("/api/device/ack", {"revision": desired["revision"]}).get("ok") is not True:
         raise ValueError("Home did not accept acknowledgment")
     if layout_path is not None:
         layout = validate_delivery(call("/api/device/layout"))
-        saved = read_delivery(layout_path)
-        if layout["revision"] < saved["revision"]:
-            raise ValueError("Home layout is behind car")
-        if layout["revision"] == saved["revision"] and layout != saved:
-            raise ValueError("Conflicting layout revision")
-        if layout != saved:
-            write_delivery(layout_path, layout)
-        if read_delivery(layout_path) != layout:
-            raise ValueError("Layout changed before acknowledgment")
+        with revision_lock(layout_path):
+            saved = read_delivery(layout_path)
+            if layout["revision"] < saved["revision"]:
+                raise ValueError("Home layout is behind car")
+            if layout["revision"] == saved["revision"] and layout != saved:
+                raise ValueError("Conflicting layout revision")
+            if layout != saved:
+                write_delivery(layout_path, layout)
+            if read_delivery(layout_path) != layout:
+                raise ValueError("Layout changed before acknowledgment")
         if call("/api/device/layout-ack", {"revision": layout["revision"]}).get("ok") is not True:
             raise ValueError("Layout acknowledgment failed")
     return desired["revision"]
