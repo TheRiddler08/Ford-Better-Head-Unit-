@@ -68,6 +68,37 @@ def ensure_key(path):
     return path
 
 
+def restore_missing_display(repo,commit,destination):
+    """Repair an enabled managed kiosk without starting it or replacing local files."""
+    destination=Path(destination)
+    home=Path.home()
+    if destination!=home/'.local/share/drive-console' or destination.is_symlink():return []
+    names=('proxy.py','launch.sh','launcher_lock.py')
+    missing=[name for name in names if not os.path.lexists(destination/name)]
+    if not missing:return []
+    entry=home/'.config/autostart/drive-console-duet.desktop'
+    if not entry.is_file() or entry.is_symlink():return []
+    lines=entry.read_text().splitlines()
+    expected=f'Exec=/usr/bin/python3 {destination}/launcher_lock.py {destination}/launch.sh'
+    if expected not in lines or 'X-GNOME-Autostart-enabled=true' not in lines:return []
+    if any(line.strip().lower() in ('hidden=true','x-gnome-autostart-enabled=false') for line in lines):return []
+    if any((destination/name).is_symlink() for name in names):return []
+    sources={}
+    for name in missing:
+        data=run(['git','--git-dir',repo,'show',commit+':duet/'+name])
+        if not data.strip():raise ValueError('Empty display helper')
+        if name.endswith('.py'):compile(data,name,'exec')
+        else:run(['bash','-n'],data=data)
+        sources[name]=data
+    for name,data in sources.items():
+        with tempfile.NamedTemporaryFile(dir=destination) as pending:
+            pending.write(data);pending.flush()
+            os.fchmod(pending.fileno(),0o755 if name.endswith('.sh') else 0o644)
+            os.fsync(pending.fileno())
+            os.link(pending.name,destination/name)  # Never overwrite a concurrent repair.
+    return missing
+
+
 def refresh_duet_runtime(repo, commit, destination):
     """Refresh only already-installed, unmodified managed display helpers."""
     destination=Path(destination)
@@ -162,6 +193,10 @@ def prepare(state,key,include_runtime=True,blocking=False):
         # running build keeps its own module versions; the watcher restarts into
         # the new worker as soon as this prepare releases its lock.
         updated=publish_version(lambda *a:run(['git','--git-dir',repo,*a]),commit,state.parent)
+        # Even a cached package or an oversized runtime download must not
+        # prevent recovery of an already configured display on the next login.
+        restored=restore_missing_display(repo,commit,state.parent)
+        if restored:save_json(state/'display-repair.json',{'commit':commit,'restored':restored})
         files={};runtime=None
         if include_runtime:
             spec=json.loads(run(['git','--git-dir',repo,'show',commit+':deploy/offline-runtime.json']))
