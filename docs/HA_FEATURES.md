@@ -167,3 +167,18 @@ normal installation paths.
 Open each native tab. A real GPS fix, OBD adapter, mounted pool, camera import,
 home broker and LoRaWAN receipt require physical validation on the car/home
 hardware; passing the automated tests does not establish those conditions.
+
+### Follow home panel card preferences
+
+In the native dashboard editor, open a tab's Page settings and enable
+**Follow home panel card visibility and order** under Page layout. Save the tab.
+Both the Tiny and the tunneled Duet use that saved page option. It defaults off
+to preserve existing layouts. The view checks the Tiny's local configuration
+every 30 seconds and accepts newer published revisions only. It does not need
+a live home connection. Without a saved revision it uses native order.
+
+The six home modules affect matching Drive Console widgets only. Grid pages
+follow the requested order. Cockpit pages keep each column's placement and
+sort within it. Other cards and page styling remain native. Edit mode always
+shows all saved cards. Turning the option off restores native ordering without
+recreating deleted widgets or views.

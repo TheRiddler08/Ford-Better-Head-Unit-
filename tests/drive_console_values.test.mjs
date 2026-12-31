@@ -76,3 +76,26 @@ test('navigation defaults do not share mutable state',async()=>{
   const {defaultNavigation}=await import('../home_assistant/drive_console.js');
   const one=defaultNavigation(),two=defaultNavigation();one.markers.push({lat:1,lon:2});assert.equal(two.markers.length,0);
 });
+
+test('home card preferences keep native slots and never mutate saved pages',async()=>{
+  const {pageCards}=await import('../home_assistant/drive_console.js');
+  const cards=['clock','custom','map','media'];
+  const configs=cards.map(widget=>({type:'custom:drive-console-widget',widget}));
+  configs[1]={type:'entities'};
+  const prefs={home:{map:{visible:false,order:30},clock:{visible:true,order:20},media:{visible:true,order:10}}};
+  const names=settings=>pageCards(cards,configs,settings).map(([,card])=>card);
+  assert.deepEqual(names(prefs),['media','custom','clock']);
+  assert.deepEqual(names(null),['clock','custom','map','media']);
+});
+
+test('stale, blank and disconnected readings cannot trigger an automatic reload',async()=>{
+  const {canReloadDashboard}=await import('../home_assistant/drive_console.js');
+  const id='sensor.car_speed',now=Date.now()/1000;
+  const hass=(state,recorded_at)=>({connected:true,states:{[id]:{state,attributes:{recorded_at}}}});
+  for(const input of [hass('0',now-60),hass('0',now+60),hass('   ',now),hass(false,now),{...hass('0',now),connected:false}]){
+    assert.equal(number(input,id),null);
+    assert.equal(canReloadDashboard(input),false);
+  }
+  assert.equal(canReloadDashboard(hass('0.5',now)),false);
+  assert.equal(canReloadDashboard(hass('0',now)),true);
+});

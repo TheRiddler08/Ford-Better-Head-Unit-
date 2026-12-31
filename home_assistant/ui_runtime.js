@@ -14,15 +14,15 @@ function reloadDashboard(message){
   if(dashboardBusy()){message.textContent='Save your changes and stop playback before reloading.';return;}
   location.reload();
 }
-function vehicleMoving(hass){
-  const speed=Number(hass?.states?.['sensor.car_speed']?.state);
-  return Number.isFinite(speed)&&speed>1;
+function canReloadDashboard(hass){
+  const speed=hass?.states?.['sensor.car_speed'];
+  return Number.isFinite(speed?.attributes?.recorded_at)&&number(hass,'sensor.car_speed')===0;
 }
 function reloadWhenIdle(build,hass){
   // Apply a verified newer build without a tap: only while not editing/playing,
-  // not while the vehicle reports movement, and at most once per build so a
+  // only with a fresh stopped reading, and at most once per build so a
   // cached asset cannot cause a reload loop.
-  if(typeof location==='undefined'||!/^[0-9a-f]{12}$/.test(String(build))||dashboardBusy()||vehicleMoving(hass))return false;
+  if(typeof location==='undefined'||!/^[0-9a-f]{12}$/.test(String(build))||dashboardBusy()||!canReloadDashboard(hass))return false;
   const key='drive-console-auto-reload';
   try{if(sessionStorage.getItem(key)===build)return false;sessionStorage.setItem(key,build);}catch(_){if(window.__driveConsoleAutoReload===build)return false;window.__driveConsoleAutoReload=build;}
   location.reload();return true;
