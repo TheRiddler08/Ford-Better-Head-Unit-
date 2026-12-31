@@ -1,6 +1,9 @@
 "use strict";
 const $=id=>document.getElementById(id);
 let secret="",current=null,edits={};
+let loadedDevice=null,requestId=0,saving=false;
+const selectedDevice=()=>$("device").value.trim()||"car-1";
+const dirty=()=>Object.keys(edits).length>0;
 const pretty={clock:"Clock & date",media:"Music player",map:"Map & GPS",
   vehicleArt:"Vehicle illustration",gauges:"Speed & RPM",metrics:"OBD quick tiles",
   home:"Home",navigation:"Navigation",vehicle:"Vehicle",diagnostics:"Diagnostics",settings:"Settings"};
@@ -71,10 +74,19 @@ function renderPrefs(){
     nav.append(row);
   }
 }
-async function refresh(){
-  const device=$("device").value.trim() || "car-1";
+async function refresh(discard=false){
+  if(saving)return;
+  if(dirty()&&!discard){
+    $("pendingEdits").textContent="Save or discard your edits before refreshing.";
+    return;
+  }
+  const device=selectedDevice(),id=++requestId;
+  const before=JSON.stringify(edits);
   const qs="?device="+encodeURIComponent(device);
   const [conf,queue]=await Promise.all([call("/api/config"+qs),call("/api/pending"+qs)]);
+  // Ignore out-of-order replies and preserve edits made while loading.
+  if(id!==requestId||device!==selectedDevice()||JSON.stringify(edits)!==before)return;
+  loadedDevice=device;
   current=conf;edits={};
   $("configRevision").textContent="v"+conf.revision;
   $("pendingEdits").textContent="No unsaved changes";
@@ -90,12 +102,27 @@ async function refresh(){
   }
 }
 async function save(){
-  if(!current || !Object.keys(edits).length)return;
+  if(saving||!current||!dirty())return;
+  if(selectedDevice()!==loadedDevice){
+    $("pendingEdits").textContent="Select "+loadedDevice+" to save these edits.";
+    return;
+  }
+  ++requestId;
+  saving=true;
+  const submitted={...edits};
   try{
-    const result=await call("/api/change",{device:$("device").value.trim()||"car-1",baseRevision:current.revision,changes:edits});
-    $("pendingEdits").textContent="Revision "+result.revision+" queued in "+result.frames+" radio frame(s)";
-    await refresh();
-  }catch(error){$("pendingEdits").textContent="Error: "+error.message;}
+    const result=await call("/api/change",{device:loadedDevice,baseRevision:current.revision,changes:submitted});
+    current.revision=result.revision;
+    $("configRevision").textContent="v"+result.revision;
+    for(const [key,value] of Object.entries(submitted)){
+      if(edits[key]===value)delete edits[key];
+    }
+    $("pendingEdits").textContent=dirty()?"New edits still unsaved":"Revision "+result.revision+" saved";
+  }catch(error){
+    $("pendingEdits").textContent="Error: "+error.message;
+    return;
+  }finally{saving=false;}
+  if(!dirty())await refresh().catch(err=>$("pendingEdits").textContent="Saved. Refresh failed: "+err.message);
 }
 $("connect").addEventListener("click",async()=>{
   secret=$("adminToken").value.trim();
@@ -105,8 +132,15 @@ $("connect").addEventListener("click",async()=>{
 });
 $("save").addEventListener("click",save);
 $("refresh").addEventListener("click",()=>refresh().catch(err=>$("pendingEdits").textContent=err.message));
-$("reset").addEventListener("click",()=>refresh().catch(err=>$("pendingEdits").textContent=err.message));
-$("device").addEventListener("change",()=>{document.dispatchEvent(new Event("panel-device"));return refresh().catch(err=>$("pendingEdits").textContent=err.message);});
+$("reset").addEventListener("click",()=>refresh(true).catch(err=>$("pendingEdits").textContent=err.message));
+$("device").addEventListener("change",()=>{
+  if(dirty()||saving){
+    $("device").value=loadedDevice;
+    $("pendingEdits").textContent="Save or discard edits before switching devices.";
+    return;
+  }
+  document.dispatchEvent(new Event("panel-device"));
+  return refresh().catch(err=>$("pendingEdits").textContent=err.message);});
 
 let coverageCursor=0,coverageCount=0;
 $('loadCoverage').onclick=async()=>{
