@@ -148,14 +148,30 @@ function onlineTile(url){
   }).finally(()=>onlineTileRequests.delete(url));
   onlineTileRequests.set(url,request);return request;
 }
+// HA can rename an entity or append a suffix when restoring an existing registry.
+// Never pick a phone, an unrelated tracker, or a replacement for a custom binding.
+function carGpsState(hass,entity){
+  const direct=hass?.states?.[entity],registry=hass?.entities;
+  if(!registry||entity!==DEFAULTS.gps&&entity!=='binary_sensor.car_gps_fix')return direct;
+  if(direct&&(!registry[entity]?.platform||registry[entity].platform==='car_console'))return direct;
+  const tracker=entity===DEFAULTS.gps;
+  const matches=Object.entries(registry).filter(([id,entry])=>
+    entry?.platform==='car_console' && (tracker?id.startsWith('device_tracker.'):
+      id.startsWith('binary_sensor.')&&typeof hass.states?.[id]?.attributes?.receiver_connected==='boolean'));
+  return matches.length===1?hass.states?.[matches[0][0]]:undefined;
+}
 function gpsPosition(hass,entity=DEFAULTS.gps){
-  const obj=hass?.states?.[entity],a=obj?.attributes||{};
+  const obj=carGpsState(hass,entity),a=obj?.attributes||{};
   return hass?.connected && obj && !['unknown','unavailable'].includes(obj.state) && Number.isFinite(a.latitude) && Number.isFinite(a.longitude) && Math.abs(a.latitude)<=90 && Math.abs(a.longitude)<=180?a:null;
 }
 function gpsLabel(hass,entity=DEFAULTS.gps){
   if(gpsPosition(hass,entity))return 'connected';
-  const status=hass?.connected&&hass.states?.['binary_sensor.car_gps_fix'];
-  return status&&['on','off'].includes(status.state)&&status.attributes?.receiver_connected===true?'waiting for fix':'disconnected';
+  if(!hass?.connected||entity!==DEFAULTS.gps)return 'unavailable';
+  const status=carGpsState(hass,'binary_sensor.car_gps_fix');
+  if(status?.state==='on')return 'fix reported · position unavailable';
+  if(status?.state!=='off')return 'unavailable';
+  if(status.attributes?.receiver_connected===true)return 'waiting for fix';
+  return status.attributes?.receiver_connected===false?'disconnected':'unavailable';
 }
 function go(url,newTab=false){
   let dest;try{dest=new URL(url,location.href);}catch(_){return;}
@@ -441,7 +457,7 @@ class DriveConsoleWidget extends HTMLElement {
     const valid=!!gpsPosition(this._hass,this.config.gps_entity||DEFAULTS.gps),shown=!!this._leafletLayer?.getContainer()?.querySelector('.leaflet-tile-loaded'),loading=this._leafletLayer?.isLoading();
     const label=gpsLabel(this._hass,this.config.gps_entity||DEFAULTS.gps);
     text(r,'mapModeText',shown?`${this._onlineTiles?'Online USA map':'Local map'} · GPS ${label}${loading?' · loading detail':''}`:`GPS ${label} · ${loading?'loading map':onlineProviderBlocked?'map provider refused access':'map tiles unavailable; planning available'}`);
-    text(r,'mapBadge',valid?(shown?'GPS FIX':'GPS · NO MAP'):label==='waiting for fix'?'WAITING FOR FIX':'GPS DISCONNECTED');
+    text(r,'mapBadge',valid?(shown?'GPS FIX':'GPS · NO MAP'):label==='waiting for fix'?'WAITING FOR FIX':label==='disconnected'?'GPS DISCONNECTED':label.startsWith('fix reported')?'FIX · NO POSITION':'GPS UNAVAILABLE');
     r.getElementById('mapBadge').dataset.state=valid?'ready':'waiting';
     r.querySelector('.map-heading strong').textContent=this.config.title||(this._onlineTiles?'Navigation · USA map':'Navigation');
     const attribution=r.getElementById('mapAttribution');if(attribution)attribution.hidden=!shown&&!this.layerOptions?.().cameras;
