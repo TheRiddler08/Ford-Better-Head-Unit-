@@ -132,13 +132,22 @@ class HomeAssistantTests(unittest.TestCase):
         from unittest.mock import patch
         from duet.proxy import ProxyHandler
         handler=object.__new__(ProxyHandler)
-        with patch('duet.proxy.fetch_upstream',return_value=(404,{},b'{}')):
-            self.assertEqual(handler.start_status()['target'],'/')
-        installed=json.dumps({'installed':True,'enabled':True}).encode()
-        with patch('duet.proxy.fetch_upstream',return_value=(200,{},installed)),patch('duet.proxy.http.client.HTTPConnection',side_effect=OSError('tunnel down')):
-            self.assertIsNone(handler.start_status()['target'])
-        with patch('duet.proxy.fetch_upstream',side_effect=OSError('disconnected')):
-            self.assertIsNone(handler.start_status()['target'])
+        # A live Duet can have a real authenticated tunnel on port 8878.
+        # Exercise both branches without contacting it during update validation.
+        with patch('duet.proxy.http.client.HTTPConnection',side_effect=OSError('tunnel down')):
+            with patch('duet.proxy.fetch_upstream',return_value=(404,{},b'{}')):
+                self.assertEqual(handler.start_status()['target'],'/')
+            installed=json.dumps({'installed':True,'enabled':True}).encode()
+            with patch('duet.proxy.fetch_upstream',return_value=(200,{},installed)):
+                self.assertIsNone(handler.start_status()['target'])
+            with patch('duet.proxy.fetch_upstream',side_effect=OSError('disconnected')):
+                self.assertIsNone(handler.start_status()['target'])
+        with patch('duet.proxy.http.client.HTTPConnection') as connection:
+            response=connection.return_value.getresponse.return_value
+            response.status=200
+            response.read.return_value=b'{"name":"Car Assistant"}'
+            with patch('duet.proxy.fetch_upstream',return_value=(404,{},b'{}')):
+                self.assertEqual(handler.start_status()['target'],'http://127.0.0.1:8878/drive-console')
 
     def test_symlinked_assets_rejected_before_writing(self):
         with tempfile.TemporaryDirectory() as temp:
