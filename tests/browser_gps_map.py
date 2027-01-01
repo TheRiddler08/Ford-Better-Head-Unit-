@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright,expect
 module,_=classic_resource(Path(__file__).resolve().parents[1])
 html='''<script type="module">
 import '/module.js';
-window.h={connected:true,states:{'device_tracker.car_location':{state:'not_home',attributes:{latitude:38.36,longitude:-81.62}},'binary_sensor.car_gps_fix':{state:'off'}},fetchWithAuth:async()=>new Response('',{status:404})};
+window.h={connected:true,states:{'device_tracker.car_location':{state:'not_home',attributes:{latitude:38.36,longitude:-81.62}},'binary_sensor.car_gps_fix':{state:'off',attributes:{receiver_connected:false}}},fetchWithAuth:async()=>new Response('',{status:404})};
 for(const kind of ['map','status']){const card=document.createElement('drive-console-widget');card.style.cssText='width:600px;height:500px';card.setConfig({widget:kind});document.body.append(card);card.hass=h;window[kind+'Card']=card;}
 </script>'''
 png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=')

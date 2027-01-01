@@ -47,3 +47,19 @@ class ActivationTests(unittest.TestCase):
                 with patch.object(Path,'exists',exists),patch.object(Path,'stat',stat),patch.object(fleet,'load',side_effect=load),patch.object(fleet,'save'),patch.object(fleet,'run') as run:
                     fleet.maintenance(config,update_locked=True)
                     self.assertEqual(any(call.args[0]==['systemctl','reboot'] for call in run.call_args_list),expected)
+
+    def test_moving_or_unknown_park_leaves_recorder_and_screen_staged(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for role,path in [('tiny','recorder/obd_full_recorder.py'),('duet','duet/proxy.py')]:
+                config={'role':role,'home':temp,'repo':temp,'user':'car'}
+                def load(file,default):
+                    if Path(file).name=='activation-request.json':
+                        return {'id':'1234567890abcdef','path':path}
+                    return default
+                with patch.object(fleet,'load',side_effect=load), patch.object(fleet,'verified_park',return_value=False), \
+                     patch.object(fleet,'stage_duet_overlay') as stage, patch.object(fleet,'run') as run, \
+                     patch.object(fleet,'save') as save:
+                    fleet.maintenance(config)
+                    stage.assert_not_called()
+                    run.assert_not_called()
+                    self.assertFalse(any('software-activation' in str(c) for c in save.call_args_list))

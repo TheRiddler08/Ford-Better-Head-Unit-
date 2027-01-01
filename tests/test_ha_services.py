@@ -58,6 +58,13 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncTearDown(self):await self.client.close();await self.session.close();await self.upstream.close()
 
+    async def test_dashboard_preferences_are_authenticated_and_read_only(self):
+        headers={'Authorization':'Bearer test-ha','X-Test-Admin':'yes'}
+        self.assertEqual((await self.client.get('/service/ui-config')).status,401)
+        self.assertEqual((await self.client.get('/service/ui-config',headers=headers)).status,200)
+        self.assertEqual(self.requests[-1][0],'/api/ui-config')
+        self.assertEqual((await self.client.post('/service/ui-config',json={},headers=headers)).status,400)
+
     async def test_authenticated_reads_and_admin_mutations_use_only_fixed_local_paths(self):
         self.assertTrue(self.service.requires_auth);self.assertEqual((await self.client.get('/service/system')).status,401)
         response=await self.client.get('/service/system',headers={'Authorization':'Bearer test-ha'});self.assertEqual(response.status,200)

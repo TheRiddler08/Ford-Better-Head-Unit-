@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from control.config_core import apply_changes, read_config, write_config
+from control.config_core import apply_changes, read_config, revision_lock, write_config
 from control.lorawan_protocol import Assembler, split_message
 
 ROOT = Path(os.getenv("CAR_RADIO_STATE",str(Path.home()/".local/state/car-dashboard/radio")))
@@ -62,15 +62,16 @@ def apply_message(message, path=CONFIG):
     if kind=="configuration":
         if not isinstance(payload,dict) or set(payload)!={"revision","changes"}:
             raise ValueError("Malformed config delta")
-        current=read_config(path)
-        rev=payload["revision"]
-        if type(rev) is int and rev==current["revision"]:
-            repeated=apply_changes(current,rev+1,payload["changes"]);repeated["revision"]=rev
-            if repeated==current:return {"revision":message["sequence"],"configRevision":rev,"applied":True,"kind":"configuration"}
-        if type(rev) is not int or rev!=current["revision"]+1:
-            raise ValueError("Configuration dependency missing; request an earlier revision")
-        changed=apply_changes(current,rev,payload["changes"])
-        write_config(path,changed)
+        with revision_lock(path):
+            current=read_config(path)
+            rev=payload["revision"]
+            if type(rev) is int and rev==current["revision"]:
+                repeated=apply_changes(current,rev+1,payload["changes"]);repeated["revision"]=rev
+                if repeated==current:return {"revision":message["sequence"],"configRevision":rev,"applied":True,"kind":"configuration"}
+            if type(rev) is not int or rev!=current["revision"]+1:
+                raise ValueError("Configuration dependency missing; request an earlier revision")
+            changed=apply_changes(current,rev,payload["changes"])
+            write_config(path,changed)
         return {"revision":message["sequence"],"configRevision":rev,"applied":True,"kind":"configuration"}
     if kind in ("ui-patch","recorder-patch"):
         from control.patches import install_patch

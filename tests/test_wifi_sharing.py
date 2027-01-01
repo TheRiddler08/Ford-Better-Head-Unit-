@@ -1,5 +1,4 @@
 import json
-import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -61,13 +60,29 @@ class WifiSharingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);commit='a'*40
             config={'role':'pi','auto_update':False,'commit':commit,'user':'owner','repo':temp,'interface':'eth0'}
-            (root/'installed.json').write_text(json.dumps({'commit':commit,'missing':[],
-                'configurationHash':hashlib.sha256(json.dumps(config,sort_keys=True).encode()).hexdigest()}))
-            with patch.object(fleet,'STATE',root),patch.object(fleet,'git',return_value=commit),patch.object(fleet,'approved_root_source',return_value=True),patch.object(fleet,'source_bytes',return_value=b'VERSION=1\n'),patch.object(fleet,'publish',return_value=root/'version'),patch.object(fleet.subprocess,'run') as run:
-                fleet.refresh_locked(config);run.assert_not_called()
-                config['interface']='eth1'
-                fleet.refresh_locked(config);run.assert_called_once()
-                self.assertIn('--retry-missing',run.call_args.args[0])
+            # The Tiny may already have an authenticated home tunnel. Never
+            # read the host's settings when simulating a Pi installation.
+            load=fleet.load
+            for link in ({}, {'home_ssh_target':'test@home.invalid','home_tunnel_enabled':True}):
+                def fixture_load(path,default):
+                    if Path(path)==Path('/etc/car-dashboard/update-link.json'):
+                        return link
+                    return load(path,default)
+
+                config['interface']='eth0'
+                with self.subTest(link=link), patch.object(fleet,'load',side_effect=fixture_load), \
+                     patch.object(fleet,'STATE',root), patch.object(fleet,'git',return_value=commit), \
+                     patch.object(fleet,'approved_root_source',return_value=True), \
+                     patch.object(fleet,'source_bytes',return_value=b'VERSION=1\n'), \
+                     patch.object(fleet,'publish',return_value=root/'version'), patch.object(fleet.subprocess,'run') as run:
+                    (root/'installed.json').write_text(json.dumps({'commit':commit,'missing':[],
+                        'configurationHash':fleet.settings_fingerprint(config)}))
+                    fleet.refresh_locked(config)
+                    run.assert_not_called()
+                    config['interface']='eth1'
+                    fleet.refresh_locked(config)
+                    run.assert_called_once()
+                    self.assertIn('--retry-missing',run.call_args.args[0])
 
     @unittest.skipIf(os.getuid()==0,'Role installation fixture must have an ordinary owner')
     def test_storage_retries_leave_network_running_but_manual_repair_still_restarts(self):

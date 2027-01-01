@@ -69,3 +69,13 @@ to disk and no image registry connection is needed on Tiny.
 The optional `tests/native_docker_identity.py --socket /path/to/disposable/docker.sock`
 regression test exercises loading, verification and stopped-container creation
 against an explicitly isolated daemon. It refuses the production default socket.
+
+### Missing display helpers
+
+During normal preparation the Duet checks for an enabled, installer-created
+GNOME autostart entry. If its managed display files are missing, the worker
+checks the replacement sources from the fetched commit and creates only absent
+files. This runs even when the prepared archive is current. It does not launch
+Firefox, generate SSH keys, change host trust, or enable a disabled kiosk.
+Recovery takes effect at the next graphical login. A customized or disabled
+entry, symlinked helpers, and existing local files are left alone by this repair.

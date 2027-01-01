@@ -21,7 +21,10 @@ RECORDER_WAS_ACTIVE=0
 if systemctl is-active --quiet car-obd-monitor.service; then RECORDER_WAS_ACTIVE=1; fi
 rollback(){
  echo "Rolling back dashboard to ${OLD:0:12}" >&2
- run_git reset --hard "$OLD"
+ if [[ "$(run_git rev-parse HEAD)" != "$NEW" ]] || ! run_git diff --cached --quiet || ! run_git reset --keep "$OLD"; then
+   echo 'Checkout changed during validation. Preserving local edits and leaving services untouched by rollback.' >&2
+   return 1
+ fi
  systemctl restart car-dashboard.service || true
  if [[ "$GPS_WAS_ACTIVE" == 1 ]] && systemctl cat car-gps-recorder.service | grep -Fq "$REPO/recorder/gps_recorder.py"; then
    systemctl restart car-gps-recorder.service || true
@@ -30,8 +33,8 @@ rollback(){
    systemctl restart car-obd-monitor.service || true
  fi
 }
+run_git merge --ff-only --no-overwrite-ignore "$NEW"
 trap rollback ERR
-run_git merge --ff-only "$NEW"
 run_python -m unittest discover -s "$REPO/tests" -v
 run_python -m py_compile "$REPO/app/server.py"
 run_python -m py_compile "$REPO/recorder/obd_full_recorder.py"

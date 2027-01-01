@@ -162,6 +162,11 @@ An absent graphical session waits for normal desktop autostart, rather than
 launching a browser against an invented display. Courier/download processes are
 separate and are not killed by the kiosk restart.
 
+Fleet maintenance leaves new small recorder and Duet helper patches staged
+until the same verified Park input described below is fresh. Without that
+input, expect no automatic activation receipt. Watchdog recovery for a failed
+activation remains available. This gate does not cover full Git releases.
+
 Tiny's original web pages reload after a committed Git/overlay version change,
 waiting while a text/select editor is focused. OBD/GPS overlays run only as the
 ordinary recorder user. The fixed root activation handler restarts only adopted,

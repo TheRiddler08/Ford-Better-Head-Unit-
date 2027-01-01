@@ -53,15 +53,15 @@ function reloadDashboard(message){
   if(dashboardBusy()){message.textContent='Save your changes and stop playback before reloading.';return;}
   location.reload();
 }
-function vehicleMoving(hass){
-  const speed=Number(hass?.states?.['sensor.car_speed']?.state);
-  return Number.isFinite(speed)&&speed>1;
+function canReloadDashboard(hass){
+  const speed=hass?.states?.['sensor.car_speed'];
+  return Number.isFinite(speed?.attributes?.recorded_at)&&number(hass,'sensor.car_speed')===0;
 }
 function reloadWhenIdle(build,hass){
   // Apply a verified newer build without a tap: only while not editing/playing,
-  // not while the vehicle reports movement, and at most once per build so a
+  // only with a fresh stopped reading, and at most once per build so a
   // cached asset cannot cause a reload loop.
-  if(typeof location==='undefined'||!/^[0-9a-f]{12}$/.test(String(build))||dashboardBusy()||vehicleMoving(hass))return false;
+  if(typeof location==='undefined'||!/^[0-9a-f]{12}$/.test(String(build))||dashboardBusy()||!canReloadDashboard(hass))return false;
   const key='drive-console-auto-reload';
   try{if(sessionStorage.getItem(key)===build)return false;sessionStorage.setItem(key,build);}catch(_){if(window.__driveConsoleAutoReload===build)return false;window.__driveConsoleAutoReload=build;}
   location.reload();return true;
@@ -93,8 +93,13 @@ const KINDS = {clock:'Clock',media:'Local music',map:'Offline map',vehicleArt:'V
 const DEFAULTS={speed:'sensor.car_speed',rpm:'sensor.car_rpm',coolant:'sensor.car_coolant',voltage:'sensor.car_ecu_voltage',fuel:'sensor.car_raw_fuel_level',load:'sensor.car_engine_load',gps:'device_tracker.car_location'};
 const number = (hass,id) => {
   if(!hass?.connected)return null;
-  const value=hass.states?.[id]?.state;
-  if(value==null || value==='' || value==='unknown' || value==='unavailable')return null;
+  const entity=hass.states?.[id],value=entity?.state;
+  if(typeof value!=='number' && (typeof value!=='string'||!value.trim()))return null;
+  if(id?.startsWith('sensor.car_') && entity?.attributes && 'recorded_at' in entity.attributes){
+    const timestamp=entity.attributes.recorded_at;
+    const age=Date.now()/1000-timestamp;
+    if(!Number.isFinite(timestamp)||age>45||age< -20)return null;
+  }
   const n=Number(value);return Number.isFinite(n)?n:null;
 };
 const temperature=(n,source,target)=>{
@@ -107,6 +112,17 @@ const text=(root,id,value)=>{const el=root.getElementById(id);if(el && el.textCo
 const event=(el,name,detail)=>el.dispatchEvent(new CustomEvent(name,{detail,bubbles:true,composed:true}));
 const bounded=(v,fallback,min,max)=>v==null || v==='' || typeof v==='boolean' || !Number.isFinite(Number(v))?fallback:Math.min(max,Math.max(min,Number(v)));
 const currentPage=config=>config?.cards?.find(c=>c.type==='custom:drive-console-widget' && c.widget==='page')||{};
+// Sort only managed slots. Preserve native cards, placement, and saved editor order.
+function pageCards(cards,configs,preferences){
+  const rows=cards.map((card,index)=>[index,card]);
+  const managed=row=>{
+    const config=configs?.[row[0]];
+    return config?.type==='custom:drive-console-widget' && preferences?.home?.[config.widget];
+  };
+  const sorted=rows.filter(managed).sort((a,b)=>managed(a).order-managed(b).order);
+  let next=0;
+  return rows.map(row=>managed(row)?sorted[next++]:row).filter(row=>managed(row)?.visible!==false);
+}
 const targetView=(views,name)=>{
   const alias={home:'drive',diagnostics:'health'}[name]||name;
   return views.find(v=>v.path===alias)||views.find(v=>v.title?.toLowerCase()===String(name).toLowerCase())||(name==='home'?views[0]:undefined);
@@ -132,14 +148,30 @@ function onlineTile(url){
   }).finally(()=>onlineTileRequests.delete(url));
   onlineTileRequests.set(url,request);return request;
 }
+// HA can rename an entity or append a suffix when restoring an existing registry.
+// Never pick a phone, an unrelated tracker, or a replacement for a custom binding.
+function carGpsState(hass,entity){
+  const direct=hass?.states?.[entity],registry=hass?.entities;
+  if(!registry||entity!==DEFAULTS.gps&&entity!=='binary_sensor.car_gps_fix')return direct;
+  if(direct&&(!registry[entity]?.platform||registry[entity].platform==='car_console'))return direct;
+  const tracker=entity===DEFAULTS.gps;
+  const matches=Object.entries(registry).filter(([id,entry])=>
+    entry?.platform==='car_console' && (tracker?id.startsWith('device_tracker.'):
+      id.startsWith('binary_sensor.')&&typeof hass.states?.[id]?.attributes?.receiver_connected==='boolean'));
+  return matches.length===1?hass.states?.[matches[0][0]]:undefined;
+}
 function gpsPosition(hass,entity=DEFAULTS.gps){
-  const obj=hass?.states?.[entity],a=obj?.attributes||{};
+  const obj=carGpsState(hass,entity),a=obj?.attributes||{};
   return hass?.connected && obj && !['unknown','unavailable'].includes(obj.state) && Number.isFinite(a.latitude) && Number.isFinite(a.longitude) && Math.abs(a.latitude)<=90 && Math.abs(a.longitude)<=180?a:null;
 }
 function gpsLabel(hass,entity=DEFAULTS.gps){
   if(gpsPosition(hass,entity))return 'connected';
-  const status=hass?.connected&&hass.states?.['binary_sensor.car_gps_fix'];
-  return status&&['on','off'].includes(status.state)&&status.attributes?.receiver_connected===true?'waiting for fix':'disconnected';
+  if(!hass?.connected||entity!==DEFAULTS.gps)return 'unavailable';
+  const status=carGpsState(hass,'binary_sensor.car_gps_fix');
+  if(status?.state==='on')return 'fix reported · position unavailable';
+  if(status?.state!=='off')return 'unavailable';
+  if(status.attributes?.receiver_connected===true)return 'waiting for fix';
+  return status.attributes?.receiver_connected===false?'disconnected':'unavailable';
 }
 function go(url,newTab=false){
   let dest;try{dest=new URL(url,location.href);}catch(_){return;}
@@ -425,7 +457,7 @@ class DriveConsoleWidget extends HTMLElement {
     const valid=!!gpsPosition(this._hass,this.config.gps_entity||DEFAULTS.gps),shown=!!this._leafletLayer?.getContainer()?.querySelector('.leaflet-tile-loaded'),loading=this._leafletLayer?.isLoading();
     const label=gpsLabel(this._hass,this.config.gps_entity||DEFAULTS.gps);
     text(r,'mapModeText',shown?`${this._onlineTiles?'Online USA map':'Local map'} · GPS ${label}${loading?' · loading detail':''}`:`GPS ${label} · ${loading?'loading map':onlineProviderBlocked?'map provider refused access':'map tiles unavailable; planning available'}`);
-    text(r,'mapBadge',valid?(shown?'GPS FIX':'GPS · NO MAP'):label==='waiting for fix'?'WAITING FOR FIX':'GPS DISCONNECTED');
+    text(r,'mapBadge',valid?(shown?'GPS FIX':'GPS · NO MAP'):label==='waiting for fix'?'WAITING FOR FIX':label==='disconnected'?'GPS DISCONNECTED':label.startsWith('fix reported')?'FIX · NO POSITION':'GPS UNAVAILABLE');
     r.getElementById('mapBadge').dataset.state=valid?'ready':'waiting';
     r.querySelector('.map-heading strong').textContent=this.config.title||(this._onlineTiles?'Navigation · USA map':'Navigation');
     const attribution=r.getElementById('mapAttribution');if(attribution)attribution.hidden=!shown&&!this.layerOptions?.().cameras;
@@ -484,7 +516,7 @@ const WIDGET_DEFAULTS={clock:{show_date:true,show_footer:true,date_format:'full'
 function editorSchema(kind){
   const fields=[choice('widget',Object.entries(KINDS).map(([value,label])=>({value,label})))];
   if(kind==='page')return [...fields,
-    group('page_layout_group','Page layout',[choice('page_layout',['cockpit','grid']),num('columns',1,6),num('widget_gap',0,60),num('content_padding',0,60),num('max_width',0,4096),num('left_width',.1,5,.05),num('map_width',.1,5,.05),num('right_width',.1,5,.05)],true),
+    group('page_layout_group','Page layout',[flag('follow_home_cards'),choice('page_layout',['cockpit','grid']),num('columns',1,6),num('widget_gap',0,60),num('content_padding',0,60),num('max_width',0,4096),num('left_width',.1,5,.05),num('map_width',.1,5,.05),num('right_width',.1,5,.05)],true),
     group('page_appearance','Page colors and typography',[choice('theme',['night','day','auto']),txt('background_color'),txt('surface_color'),txt('text_color'),txt('accent'),txt('border_color'),num('border_radius',0,60),num('font_size',10,36)]),
     group('page_header','Header',[flag('show_header'),txt('brand_text'),txt('subtitle'),txt('badge_text'),flag('show_clock'),flag('show_date'),flag('show_connections'),flag('show_theme_button'),flag('show_assistant_menu'),entity('obd_entity'),entity('gps_entity')]),
     group('page_navigation','Tabs and sidebar',[flag('show_tabs'),flag('show_rail'),txt('nav_brand'),field('navigation_items',{object:{}})]),
@@ -516,7 +548,7 @@ class DriveConsoleEditor extends HTMLElement {
   render(){
     if(!this.config || !this._hass)return;
     if(!this.form){this.form=document.createElement('ha-form');this.append(this.form);this.form.addEventListener('value-changed',e=>{this.config={...this.config,...e.detail.value};event(this,'config-changed',{config:this.config});});}
-    const labels={widget:'Widget',title:'Heading',page_layout:'Layout',columns:'Grid columns',widget_gap:'Space between widgets',content_padding:'Page padding',max_width:'Maximum content width (0 = full width)',compact_dock:'Compact bottom controls on short displays',left_width:'Cockpit left column ratio',map_width:'Cockpit map column ratio',right_width:'Cockpit right column ratio',accent:'Accent color',hour24:'24-hour clock',placement:'Position in the cockpit layout',tile_url:'Tile folder or XYZ template URL ({z}/{x}/{y})',speed_unit:'Speed display unit',temperature_unit:'Temperature display unit',rpm_divisor:'RPM display scale',custom_css:'Custom CSS',navigation_items:'Custom sidebar items',dock_items:'Custom launcher items',column_span:'Columns occupied in grid layout',image_url:'Vehicle image URL',entity:'Sensor entity'};
+    const labels={follow_home_cards:'Follow home panel card visibility and order',widget:'Widget',title:'Heading',page_layout:'Layout',columns:'Grid columns',widget_gap:'Space between widgets',content_padding:'Page padding',max_width:'Maximum content width (0 = full width)',compact_dock:'Compact bottom controls on short displays',left_width:'Cockpit left column ratio',map_width:'Cockpit map column ratio',right_width:'Cockpit right column ratio',accent:'Accent color',hour24:'24-hour clock',placement:'Position in the cockpit layout',tile_url:'Tile folder or XYZ template URL ({z}/{x}/{y})',speed_unit:'Speed display unit',temperature_unit:'Temperature display unit',rpm_divisor:'RPM display scale',custom_css:'Custom CSS',navigation_items:'Custom sidebar items',dock_items:'Custom launcher items',column_span:'Columns occupied in grid layout',image_url:'Vehicle image URL',entity:'Sensor entity'};
     this.form.hass=this._hass;this.form.data={...structuredClone(WIDGET_DEFAULTS[this.config.widget]||{}),...this.config};if(this.config.widget==='gauges')this.form.data.rpm_divisor=String(this.form.data.rpm_divisor);if(this._schemaKind!==this.config.widget){this._schemaKind=this.config.widget;this.form.schema=editorSchema(this.config.widget);}
     this.form.computeLabel=({name})=>labels[name]||name.replaceAll('_',' ').replace(/^./,s=>s.toUpperCase());
     this.form.computeHelper=({name})=>['navigation_items','dock_items'].includes(name)?'Optional list of {label, icon, page} or {label, icon, url, new_tab} items. Leave blank to follow tabs automatically; an empty list hides all items.':name==='custom_css'?'CSS applies only to this widget, or to this page’s header, sidebar and bottom controls.':'';
@@ -544,7 +576,7 @@ const PAGE_CSS=`
 `;
 class DriveConsoleLayout extends HTMLElement {
   constructor(){super();this.attachShadow({mode:'open'});this._cards=[];this.initialRenderComplete=new Promise(resolve=>{this._ready=resolve;});}
-  setConfig(config){this.config=config;this._theme=undefined;this.render();}
+  setConfig(config){this.config=config;this._theme=undefined;this._checkedPrefs=0;this.render();}
   set hass(value){this._hass=value;if(this._editor)this._editor.hass=value;this.updateHeader();this.checkUI();}
   set lovelace(value){const prev=this._lovelace;this._lovelace=value;if(prev?.editMode!==value?.editMode || prev?.config!==value?.config)this.render();}
   set cards(value){this._cards=value||[];this.render();}
@@ -552,9 +584,26 @@ class DriveConsoleLayout extends HTMLElement {
   get cards(){return this._cards;}
   set index(value){this._index=value;if(this._editor)this._editor.index=value;}
   set narrow(value){this._narrow=value;if(this._editor)this._editor.narrow=value;}
-  connectedCallback(){uiParticipants.add(this);this.render();this._timer=setInterval(()=>{this.updateHeader();this.checkUI();},1000);}
+  connectedCallback(){uiParticipants.add(this);this.render();this._timer=setInterval(()=>{this.updateHeader();this.checkUI();this.checkPreferences();},1000);}
   disconnectedCallback(){uiParticipants.delete(this);clearInterval(this._timer);clearTimeout(this._notice);if(this.openPopover)this.hidePopover();}
   get openPopover(){return typeof this.showPopover==='function' && this.matches(':popover-open');}
+  async checkPreferences(){
+    if(!this.settings.follow_home_cards||!this._hass?.connected||!this._hass.fetchWithAuth||
+       this._lovelace?.editMode||this._loadingPrefs||Date.now()-(this._checkedPrefs||0)<30000)return;
+    this._loadingPrefs=true;
+    this._checkedPrefs=Date.now();
+    try{
+      const response=await this._hass.fetchWithAuth('/api/car_console/service/ui-config',{cache:'no-store'});
+      if(!response.ok)return;
+      const prefs=await response.json();
+      if(prefs.schema!==1||!prefs.home||!Number.isSafeInteger(prefs.revision)||
+         prefs.revision<=(this._homePrefs?.revision??0))return;
+      const changed=JSON.stringify(this._homePrefs?.home)!==JSON.stringify(prefs.home);
+      this._homePrefs=prefs;
+      if(changed&&this.isConnected&&this.settings.follow_home_cards&&!this._lovelace?.editMode)this.render();
+    }catch(_){/* Keep the native layout and last known settings available offline. */}
+    finally{this._loadingPrefs=false;}
+  }
   get settings(){return {...PAGE_DEFAULTS,page_layout:this.config?.path==='drive'?'cockpit':'grid',...currentPage(this.config)};}
   render(){
     if(!ORIGINAL || !this.config)return;
@@ -580,7 +629,7 @@ class DriveConsoleLayout extends HTMLElement {
     if(cockpit){body.style.gridTemplateColumns=`minmax(0,${bounded(p.left_width,.82,.1,5)}fr) minmax(0,${bounded(p.map_width,1.53,.1,5)}fr) minmax(0,${bounded(p.right_width,1.25,.1,5)}fr)`;}
     else{body.replaceChildren();body.style.gridTemplateColumns=`repeat(${bounded(p.columns,2,1,6)},minmax(0,1fr))`;body.classList.add('page-grid');}
     const columns=bounded(p.columns,2,1,6);
-    for(const [index,card] of this._cards.entries()){
+    for(const [index,card] of pageCards(this._cards,this.config.cards,p.follow_home_cards?this._homePrefs:null)){
       const config=this.config.cards?.[index]||{},kind=config.widget;if(config.type==='custom:drive-console-widget' && kind==='page')continue;
       const placement=config.placement||({clock:'left',media:'left',map:'map',vehicleArt:'right',gauges:'right',metrics:'right'}[kind])||'extra';
       const target=cockpit?r.getElementById(['left','map','right','extra'].includes(placement)?placement:'extra'):body;
@@ -659,7 +708,7 @@ if(!customElements.get?.('drive-console-widget-editor'))customElements.define('d
 if(!customElements.get?.('drive-console-layout'))customElements.define('drive-console-layout',DriveConsoleLayout);
 window.customCards=window.customCards||[];
 window.customCards.push({type:'drive-console-widget',name:'Drive Console widget',description:'Original car clock, local music, offline map, truck art and vehicle gauges',preview:true});
-export {number,display,temperature,bounded,currentPage,targetView,editorSchema,WIDGET_DEFAULTS,htmlDocument,gpsPosition,gpsLabel,defaultNavigation};
+export {canReloadDashboard,pageCards,number,display,temperature,bounded,currentPage,targetView,editorSchema,WIDGET_DEFAULTS,htmlDocument,gpsPosition,gpsLabel,defaultNavigation};
 
 /* Optional navigation layers. All viewport and proximity queries stay local. */
 const mapLayerDefaults=()=>({cameras:false,coverage:false,estimates:false,alerts:false,manufacturer:'flock',gateway:'all',alertMeters:300,opacity:.75});

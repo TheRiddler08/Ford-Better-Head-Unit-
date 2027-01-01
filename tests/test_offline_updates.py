@@ -159,3 +159,39 @@ class CourierTests(unittest.TestCase):
         with self.assertRaises(ValueError):courier.verify_package(package,self.signers,target)
         self.assertFalse((self.root/'outside').exists())
         with self.assertRaises(ValueError):courier.apply_checkout(self.tiny,self.bundle,self.old,self.git,lambda changed:None)
+
+    def test_display_repair_only_fills_missing_enabled_managed_files(self):
+        src=self.source/'duet';src.mkdir()
+        (src/'launch.sh').write_text('#!/bin/bash\nexit 0\n')
+        (src/'launcher_lock.py').write_text('VERSION=2\n')
+        (src/'proxy.py').write_text('VERSION=2\n')
+        self.source_git('add','duet');self.source_git('commit','-m','display')
+        dest=self.root/'.local/share/drive-console';dest.mkdir(parents=True)
+        entry=self.root/'.config/autostart/drive-console-duet.desktop'
+        entry.parent.mkdir(parents=True)
+        entry.write_text(f'Exec=/usr/bin/python3 {dest}/launcher_lock.py {dest}/launch.sh\nX-GNOME-Autostart-enabled=true\n')
+        (dest/'proxy.py').write_text('customized')
+        def repair():return courier.restore_missing_display(self.source/'.git','HEAD',dest)
+        with patch.object(Path,'home',return_value=self.root):
+            original=entry.read_text()
+            entry.write_text(original+'Hidden=true\n')
+            self.assertEqual(repair(),[])
+            entry.write_text(original)
+            self.assertEqual(repair(),['launch.sh','launcher_lock.py'])
+            self.assertEqual((dest/'proxy.py').read_text(),'customized')
+            self.assertTrue(os.access(dest/'launch.sh',os.X_OK))
+            self.assertFalse((dest/'duet-activation.json').exists())
+            self.assertEqual(repair(),[])
+
+    def test_standalone_rollback_refuses_concurrent_owner_edit(self):
+        script=(Path(__file__).resolve().parents[1]/'deploy/update.sh').read_text()
+        rollback=script[script.index('rollback(){'):script.index('run_git merge --ff-only')]
+        self.git('fetch',self.bundle,'refs/heads/main')
+        self.git('merge','--ff-only',self.commit)
+        candidate=self.tiny/'version.txt'
+        candidate.write_text('manual change during tests')
+        harness='run_git(){ git "$@"; }\nsystemctl(){ touch restarted; }\n'
+        with self.assertRaises(RuntimeError):
+            courier.run(['bash','-c',harness+rollback+'\nOLD=$1 NEW=$2 rollback','test',self.old,self.commit],cwd=self.tiny)
+        self.assertEqual(candidate.read_text(),'manual change during tests')
+        self.assertFalse((self.tiny/'restarted').exists())

@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from aiohttp import ClientError,ClientTimeout,web
 from homeassistant.components.http import HomeAssistantView
 
-GET={'system':'/api/system/status','storage':'/api/car-storage','updates':'/api/update-status',
+GET={'ui-config':'/api/ui-config','system':'/api/system/status','storage':'/api/car-storage','updates':'/api/update-status',
      'map-layers':'/api/map-layers',
      'cameras':'/api/dashcam','reports':'/api/report/summary','messages':'/api/messages',
      'preferences':'/api/headunit-prefs','sync':'/api/local-sync','sync-file':'/api/local-sync/file'}

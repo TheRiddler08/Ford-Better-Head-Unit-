@@ -1222,6 +1222,20 @@ os.replace(pending,marker)
         run(['systemctl','reset-failed',unit],check=False);run(['systemctl','restart',unit],check=False)
 
 
+def verified_park():
+    """No telemetry fallback: activation requires the trusted vehicle input."""
+    power=Path('/run/car-dashboard/power-state.json')
+    try:
+        stat=power.stat()
+        values=load(power,{})
+        checked=values.get('checkedAt')
+        return (stat.st_uid==0 and not stat.st_mode&0o022
+                and values.get('parked') is True and type(checked) in (int,float)
+                and 0<=time.time()-checked<10)
+    except (OSError,ValueError,AttributeError,OverflowError):
+        return False
+
+
 def maintenance(config,update_locked=False):
     home=Path(config['home']);state=home/'.local/state/drive-console/software'
     request=load(state/'activation-request.json',{})
@@ -1235,7 +1249,9 @@ def maintenance(config,update_locked=False):
             current=load(target,{})
             if type(desired.get('revision')) is int and desired['revision']>current.get('revision',-1):save(target,desired)
     previous=load('/etc/car-dashboard/software-activation.json',{})
-    if request and request.get('id')!=previous.get('id'):
+    # Leave the request staged until safe. Never block watchdog rollback or
+    # final receipts for an activation already in progress.
+    if request and request.get('id')!=previous.get('id') and verified_park():
         path=request.get('path');ident=request.get('id')
         if not isinstance(ident,str) or not re.fullmatch('[0-9a-f]{16}',ident):raise ValueError('Invalid activation request identity')
         if config['role']=='duet':stage_duet_overlay(config,request)
@@ -1256,9 +1272,12 @@ if target.exists() and target.read_bytes()!=source.read_bytes():shutil.copy2(tar
 with tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as f:f.write(source.read_bytes());f.flush();os.fsync(f.fileno());pending=Path(f.name)
 pending.chmod(0o600);os.replace(pending,target)
 """
+                if not verified_park():return
                 run(['runuser','-u',config['user'],'--','/usr/bin/python3','-c',code,str(staged),str(overlay)])
                 restart=run(['systemctl','restart',unit],check=False);time.sleep(3)
-                success=restart.returncode==0 and run(['systemctl','is-active','--quiet',unit],check=False).returncode==0
+                success=(restart.returncode==0
+                         and run(['systemctl','is-active','--quiet',unit],check=False).returncode==0
+                         and overlay.is_file() and hashlib.sha256(overlay.read_bytes()).hexdigest()==request['sha256'])
                 if not success:
                     overlay=Path('/var/lib/car-dashboard/overrides')/path
                     code="""import os,sys
@@ -1290,11 +1309,7 @@ if backup.exists():os.replace(backup,p)
     # A fresh root-owned real Park input is required; zero speed alone is not Park.
     flag=Path('/var/run/reboot-required')
     if flag.exists():
-        power=Path('/run/car-dashboard/power-state.json')
-        safe=False
-        if config.get('reboot_updates',True) and power.exists():
-            stat=power.stat();values=load(power,{})
-            safe=stat.st_uid==0 and not stat.st_mode&0o022 and values.get('parked') is True and 0<=time.time()-values.get('checkedAt',0)<10
+        safe=config.get('reboot_updates',True) and verified_park()
         save('/etc/car-dashboard/reboot-status.json',{'phase':'rebooting' if safe else 'pending-verified-park','time':time.time()})
         if safe:
             # These fixed role locks are also used by native/courier updates.
@@ -1311,6 +1326,7 @@ if backup.exists():os.replace(backup,p)
                     try:fcntl.flock(file,fcntl.LOCK_EX|fcntl.LOCK_NB)
                     except BlockingIOError:
                         save('/etc/car-dashboard/reboot-status.json',{'phase':'pending-update-lock','time':time.time()});return
+                if not verified_park():return
                 if Path('/run/systemd/system').exists():run(['systemctl','reboot'])
                 else:run(['reboot'])
 

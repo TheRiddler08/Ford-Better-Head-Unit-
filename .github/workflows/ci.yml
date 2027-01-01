@@ -35,7 +35,7 @@ jobs:
           node --check app/web/records.js
           node --check control/web/panel.js
           node --check home_assistant/drive_console.js
-          node --test tests/drive_console_values.test.mjs
+          node --test tests/drive_console_values.test.mjs tests/panel.test.mjs
   car-assistant:
     runs-on: ubuntu-latest
     steps:

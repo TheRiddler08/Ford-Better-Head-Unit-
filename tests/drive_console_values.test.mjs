@@ -8,10 +8,12 @@ const {number,display,temperature,targetView,currentPage,editorSchema,WIDGET_DEF
 test('a connected receiver waiting for a fix is distinct from disconnection',()=>{
   const hass={connected:true,states:{'binary_sensor.car_gps_fix':{state:'off',attributes:{receiver_connected:true}}}};
   assert.equal(gpsLabel(hass),'waiting for fix');
-  assert.equal(gpsLabel({...hass,connected:false}),'disconnected');
+  assert.equal(gpsLabel({...hass,connected:false}),'unavailable');
   hass.states['device_tracker.car_location']={state:'not_home',attributes:{latitude:40,longitude:-100}};
   assert.equal(gpsLabel(hass),'connected');
   hass.states['device_tracker.car_location'].state='unavailable';hass.states['binary_sensor.car_gps_fix'].state='unavailable';
+  assert.equal(gpsLabel(hass),'unavailable');
+  hass.states['binary_sensor.car_gps_fix']={state:'off',attributes:{receiver_connected:false}};
   assert.equal(gpsLabel(hass),'disconnected');
 });
 test('missing, stale and disconnected values never become a fabricated zero',()=>{
@@ -75,4 +77,50 @@ test('map and GPS status share the tracker position, regardless of missing or di
 test('navigation defaults do not share mutable state',async()=>{
   const {defaultNavigation}=await import('../home_assistant/drive_console.js');
   const one=defaultNavigation(),two=defaultNavigation();one.markers.push({lat:1,lon:2});assert.equal(two.markers.length,0);
+});
+
+test('home card preferences keep native slots and never mutate saved pages',async()=>{
+  const {pageCards}=await import('../home_assistant/drive_console.js');
+  const cards=['clock','custom','map','media'];
+  const configs=cards.map(widget=>({type:'custom:drive-console-widget',widget}));
+  configs[1]={type:'entities'};
+  const prefs={home:{map:{visible:false,order:30},clock:{visible:true,order:20},media:{visible:true,order:10}}};
+  const names=settings=>pageCards(cards,configs,settings).map(([,card])=>card);
+  assert.deepEqual(names(prefs),['media','custom','clock']);
+  assert.deepEqual(names(null),['clock','custom','map','media']);
+});
+
+test('stale, blank and disconnected readings cannot trigger an automatic reload',async()=>{
+  const {canReloadDashboard}=await import('../home_assistant/drive_console.js');
+  const id='sensor.car_speed',now=Date.now()/1000;
+  const hass=(state,recorded_at)=>({connected:true,states:{[id]:{state,attributes:{recorded_at}}}});
+  for(const input of [hass('0',now-60),hass('0',now+60),hass('   ',now),hass(false,now),{...hass('0',now),connected:false}]){
+    assert.equal(number(input,id),null);
+    assert.equal(canReloadDashboard(input),false);
+  }
+  assert.equal(canReloadDashboard(hass('0.5',now)),false);
+  assert.equal(canReloadDashboard(hass('0',now)),true);
+});
+
+test('renamed car tracker and receiver are resolved without substituting another device',async()=>{
+  const {gpsPosition}=await import('../home_assistant/drive_console.js');
+  const tracker={state:'not_home',attributes:{latitude:1,longitude:2}};
+  const h={connected:true,entities:{
+    'device_tracker.phone':{platform:'mobile_app'},
+    'device_tracker.car_location_2':{platform:'car_console'},
+    'binary_sensor.receiver_2':{platform:'car_console'}
+  },states:{
+    'device_tracker.phone':tracker,
+    'device_tracker.car_location_2':tracker,
+    'binary_sensor.receiver_2':{state:'on',attributes:{receiver_connected:true}}
+  }};
+  assert.equal(gpsPosition(h),tracker.attributes);
+  assert.equal(gpsPosition(h,'device_tracker.explicit'),null);
+  h.entities['device_tracker.extra']={platform:'car_console'};
+  assert.equal(gpsPosition(h),null);
+  assert.equal(gpsLabel(h),'fix reported · position unavailable');
+  h.states['binary_sensor.receiver_2'].state='off';
+  assert.equal(gpsLabel(h),'waiting for fix');
+  delete h.entities['device_tracker.car_location_2'];
+  assert.equal(gpsPosition(h),null);
 });

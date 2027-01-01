@@ -23,7 +23,7 @@ with sync_playwright() as p:
     page.route('http://127.0.0.1:19997/**',lambda r:r.fulfill(body=module if r.request.url.endswith('module.js') else html,content_type='text/javascript' if r.request.url.endswith('module.js') else 'text/html'))
     page.route('https://basemap.nationalmap.gov/**',lambda r:r.fulfill(body=png,content_type='image/png',headers={'Access-Control-Allow-Origin':'*'}))
     page.goto('http://127.0.0.1:19997/')
-    expect(page.locator('#mapModeText')).to_contain_text('GPS disconnected')
+    expect(page.locator('#mapModeText')).to_contain_text('GPS unavailable')
     expect(page.locator('.leaflet-tile-loaded img').first).to_be_visible()
     expect(page.locator('#mapEmpty')).to_be_hidden()
     page.get_by_text('Places, routes & trips',exact=True).click()
